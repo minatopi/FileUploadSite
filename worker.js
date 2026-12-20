@@ -1,8 +1,16 @@
 import { generateKey, generateSignedURL } from "@uploadthing/shared";
-import { runPromise } from "effect/Effect";
+import { runPromise } from "effect/Micro";
 import { make } from "effect/Redacted";
 
-const types = { jpg:"image/jpeg", jpeg:"image/jpeg", png:"image/png", webp:"image/webp", pdf:"application/pdf" };
+function credentials(raw) {
+  const value = raw.trim().replace(/^UPLOADTHING_TOKEN\s*=\s*/, "").replace(/^["']|["']$/g, "");
+  const decoded = value.startsWith("{") ? value : atob(value.replace(/-/g,"+").replace(/_/g,"/"));
+  const {appId,apiKey,regions,ingestHost="ingest.uploadthing.com"} = JSON.parse(decoded);
+  if (typeof appId !== "string" || !appId || typeof apiKey !== "string" || !apiKey.startsWith("sk_") ||
+      !Array.isArray(regions) || typeof regions[0] !== "string" || !/^[a-z0-9-]+$/i.test(regions[0]) ||
+      typeof ingestHost !== "string" || !/^[a-z0-9.-]+$/i.test(ingestHost)) throw Error();
+  return {appId,apiKey,regions,ingestHost};
+}
 
 export default {
   async fetch(req, env) {
@@ -18,15 +26,24 @@ export default {
     if (new URL(req.url).pathname !== "/sign") return reply(404);
     if (req.method === "OPTIONS") return new Response(null,{status:204,headers});
     if (req.method !== "POST") return reply(405);
+    const fail = code => {
+      console.error("sign", code);
+      return reply(503,{code});
+    };
+    if (Number(req.headers.get("Content-Length")) > 4096) return reply(413);
+    const {name,size,type:provided} = await req.json().catch(()=>null) ?? {};
+    if (typeof name !== "string" || !name.trim() || name.length > 255 ||
+        /[\\/\x00-\x1f]/.test(name) || !Number.isSafeInteger(size) || size < 1 || size > 1024 ** 3)
+      return reply(400,{code:"INVALID_FILE"});
+    const type = typeof provided === "string" && /^[\w.+-]+\/[\w.+-]+$/.test(provided)
+      ? provided : "application/octet-stream";
+    if (!env.UPLOADTHING_TOKEN?.trim()) return fail("TOKEN_MISSING");
+    let config;
+    try { config = credentials(env.UPLOADTHING_TOKEN); }
+    catch { return fail("TOKEN_INVALID"); }
     try {
-      if (Number(req.headers.get("Content-Length")) > 4096) return reply(413);
-      const {name,size,type} = await req.json().catch(()=>null) ?? {};
-      const ext = typeof name === "string" && name.match(/\.([a-z]+)$/i)?.[1]?.toLowerCase();
-      if (!Object.hasOwn(types,ext) || types[ext] !== type || name.length > 180 ||
-          /[\\/\x00-\x1f]/.test(name) || !Number.isSafeInteger(size) || size < 1 || size > 8388608)
-        return reply(400);
-      const {appId,apiKey,regions,ingestHost="ingest.uploadthing.com"} = JSON.parse(atob(env.UPLOADTHING_TOKEN));
-      const key = await runPromise(generateKey({name,size,type,lastModified:Date.now(),customId:crypto.randomUUID()},appId));
+      const {appId,apiKey,regions,ingestHost} = config;
+      const key = await runPromise(generateKey({name,size,type},appId,()=>[name,size,type,crypto.randomUUID()]));
       const url = await runPromise(generateSignedURL(
         `https://${regions[0]}.${ingestHost}/${key}`,make(apiKey),{
           ttlInSeconds:300, data:{
@@ -35,6 +52,6 @@ export default {
           }
         }));
       return reply(200,{url});
-    } catch { return reply(500); }
+    } catch { return fail("SIGN_FAILED"); }
   }
 };

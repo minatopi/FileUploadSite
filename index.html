@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="ja">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -15,57 +15,90 @@ button,::file-selector-button{background:#086f63;color:white;border:none;cursor:
 ::file-selector-button{padding:9px;border-radius:6px;margin-right:10px}
 button:disabled{opacity:.55}
 p{font-size:14px;color:#526b79;margin:0 0 18px}
-output{overflow-wrap:anywhere}
+[hidden]{display:none}output{overflow-wrap:anywhere}
 </style>
 <main>
 <small>FILE SHARE</small>
 <h1>ファイルを共有</h1>
 <form>
-<label>ファイルを選択<input type="file" id="file" accept=".jpg,.jpeg,.png,.webp,.pdf" required></label>
-<p>JPEG・PNG・WebP・PDF ／ 最大 8 MiB<br>公開設定の場合、リンクを知る人は誰でも閲覧できます。</p>
+<label>ファイルを選択<input type="file" id="file" multiple required></label>
+<p>複数選択可 ／ 全形式 ／ 1件最大 1 GiB<br>公開設定の場合、リンクを知る人は誰でも閲覧できます。</p>
 <button id="send">アップロード ↑</button>
 </form>
 <output id="statusText" aria-live="polite"></output>
-<section hidden><input readonly aria-label="ファイルURL" id="link"><button id="copy">URLをコピー</button></section>
+<button id="copy" hidden>成功したURLをまとめてコピー</button>
+<ol style="overflow-wrap:anywhere;padding-left:24px"></ol>
 </main>
 <script>
 const worker = "https://fileuploadsite.s-minamio61.workers.dev";
 const $ = selector => document.querySelector(selector);
-const show = message => $("#statusText").textContent = message;
+const messages = {
+  TOKEN_MISSING:"Worker に UPLOADTHING_TOKEN がありません",
+  TOKEN_INVALID:"UPLOADTHING_TOKEN に v7 トークン全体を設定してください",
+  SIGN_FAILED:"署名の生成に失敗しました",
+  INVALID_FILE:"ファイル名または容量を確認してください"
+};
+async function upload(file,row) {
+  row.textContent = file.name + " — 署名を取得中";
+  const res = await fetch(new URL("/sign",worker),{
+    method:"POST",redirect:"error",signal:AbortSignal.timeout(30000),
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({name:file.name,size:file.size,type:file.type})
+  });
+  const data = await res.json().catch(()=>({}));
+  if (!res.ok || !data.url) throw Error(messages[data.code] || "/sign HTTP " + res.status);
+  const body = new FormData();
+  body.append("file",file);
+  row.textContent = file.name + " — 送信中";
+  const sent = await fetch(data.url,{method:"PUT",body,signal:AbortSignal.timeout(3600000)});
+  if (!sent.ok) throw Error("UploadThing HTTP " + sent.status);
+  const result = await sent.json();
+  const href = result.ufsUrl || result.url;
+  if (!href?.startsWith("https://")) throw Error("送信後のURLを取得できませんでした");
+  const link = document.createElement("a");
+  link.href = href;
+  link.textContent = href;
+  row.replaceChildren(file.name + " — ",link);
+  return href;
+}
 $("form").onsubmit = async event => {
   event.preventDefault();
-  $("section").hidden = true;
-  const file = $("#file").files[0];
-  $("#send").disabled = true;
-  try {
-    show("アップロード許可を確認中…");
-    const res = await fetch(new URL("/sign",worker),{
-      method:"POST",redirect:"error",
-      headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({name:file.name,size:file.size,type:file.type})
-    });
-    if(res.status===400) return show("形式と容量を確認してください。空ファイルは送信できません。");
-    if(!res.ok) return show("許可を取得できませんでした。Workerの設定を確認してください。");
-    const {url} = await res.json();
-    const body = new FormData();
-    body.append("file",file);
-    show("UploadThing に送信中…");
-    const uploaded = await fetch(url,{method:"PUT",body});
-    if(!uploaded.ok) return show("送信に失敗しました。再度お試しください。");
-    const result = await uploaded.json();
-    const href = result.ufsUrl || result.url;
-    if(!href?.startsWith("https://")) return show("送信後のURLを取得できませんでした。");
-    $("#link").value = href;
-    $("section").hidden = false;
-    show("アップロードしました");
-  } catch { show("通信に失敗しました。接続先と許可されたサイトを確認してください。"); }
-  finally { $("#send").disabled = false; }
-};
-$("#copy").onclick = async () => {
-  $("#link").select();
-  try { await navigator.clipboard.writeText($("#link").value); show("コピーしました"); }
-  catch { show("選択されたURLを手動でコピーしてください。"); }
+  const files = Array.from($("#file").files);
+  $("#file").disabled = $("#send").disabled = true;
+  $("#copy").hidden = true;
+  $("ol").replaceChildren();
+  const rows = files.map(file=>{
+    const row = document.createElement("li");
+    row.textContent = file.name + " — 待機中";
+    $("ol").append(row);
+    return row;
+  });
+  const urls = [];
+  let next = 0, done = 0, failed = 0;
+  const progress = () => $("#statusText").textContent =
+    done + " / " + files.length + " 件処理済み　成功 " + (done-failed) + "　失敗 " + failed;
+  progress();
+  async function consume() {
+    while (next < files.length) {
+      const i = next++;
+      try { urls[i] = await upload(files[i],rows[i]); }
+      catch (error) {
+        failed++;
+        rows[i].textContent = files[i].name + " — 失敗 " + error.message;
+      }
+      done++;
+      progress();
+    }
+  }
+  try { await Promise.all(Array.from({length:Math.min(4,files.length)},consume)); }
+  finally { $("#file").disabled = $("#send").disabled = false; }
+  $("#copy").hidden = done === failed;
+  $("#copy").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(urls.filter(Boolean).join("\n"));
+      $("#statusText").textContent += "　コピーしました";
+    } catch { alert("一覧のURLを手動でコピーしてください。"); }
+  };
 };
 </script>
 </html>
-
