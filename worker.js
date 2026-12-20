@@ -23,7 +23,8 @@ export default {
       "Access-Control-Allow-Methods":"POST", "Cache-Control":"no-store"
     };
     const reply = (status, data={}) => Response.json(data,{status,headers});
-    if (new URL(req.url).pathname !== "/sign") return reply(404);
+    const path = new URL(req.url).pathname;
+    if (!["/sign","/delete"].includes(path)) return reply(404);
     if (req.method === "OPTIONS") return new Response(null,{status:204,headers});
     if (req.method !== "POST") return reply(405);
     const fail = code => {
@@ -31,11 +32,24 @@ export default {
       return reply(503,{code});
     };
     if (Number(req.headers.get("Content-Length")) > 4096) return reply(413);
-    const {name,size,type:provided} = await req.json().catch(()=>null) ?? {};
+    const input = await req.json().catch(()=>null) ?? {};
+    const ip = req.headers.get("CF-Connecting-IP");
+    if (!ip || !env.FILES) return fail("STORAGE_UNAVAILABLE");
+    if (path === "/delete") {
+      if (!req.headers.get("Content-Type")?.startsWith("application/json")) return reply(415);
+      const key = input.key;
+      if (typeof key !== "string" || !/^[a-zA-Z0-9_-]{10,256}$/.test(key)) return reply(400);
+      try {
+        const result = await manage(env,key,ip,"remove");
+        return reply(result.status,await result.json());
+      } catch { return fail("DELETE_FAILED"); }
+    }
+    const {name,size,type:provided,hours=0} = input;
+    if (![0,1,24,168,720].includes(hours)) return reply(400,{code:"INVALID_EXPIRY"});
     if (typeof name !== "string" || !name.trim() || name.length > 255 ||
         /[\\/\x00-\x1f]/.test(name) || !Number.isSafeInteger(size) || size < 1 || size > 1024 ** 3)
       return reply(400,{code:"INVALID_FILE"});
-    const type = typeof provided === "string" && /^[\w.+-]+\/[\w.+-]+$/.test(provided)
+    const type = /\.mp3$/i.test(name) ? "audio/mpeg" : typeof provided === "string" && /^[\w.+-]+\/[\w.+-]+$/.test(provided)
       ? provided : "application/octet-stream";
     if (!env.UPLOADTHING_TOKEN?.trim()) return fail("TOKEN_MISSING");
     let config;
@@ -48,10 +62,68 @@ export default {
         `https://${regions[0]}.${ingestHost}/${key}`,make(apiKey),{
           ttlInSeconds:300, data:{
             "x-ut-identifier":appId, "x-ut-file-name":name, "x-ut-file-size":size,
-            "x-ut-file-type":type, "x-ut-content-disposition":"attachment"
+            "x-ut-file-type":type, "x-ut-content-disposition":type === "audio/mpeg" ? "inline" : "attachment"
           }
         }));
-      return reply(200,{url});
+      const expiresAt = hours ? Date.now() + hours * 3600000 : null;
+      const saved = await manage(env,key,ip,"register",expiresAt);
+      if (!saved.ok) return fail("STORAGE_UNAVAILABLE");
+      return reply(200,{url,key,expiresAt});
     } catch { return fail("SIGN_FAILED"); }
   }
 };
+
+async function manage(env,key,ip,action,expiresAt) {
+  const id = env.FILES.idFromName(key);
+  const bytes = new TextEncoder().encode(JSON.stringify([key,ip]));
+  const owner = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))));
+  return env.FILES.get(id).fetch("https://internal/"+action,{
+    method:"POST",body:JSON.stringify({key,owner,expiresAt})
+  });
+}
+
+export class FileOwner {
+  constructor(state,env) {
+    this.storage = state.storage;
+    this.env = env;
+  }
+  async fetch(request) {
+    const entry = await request.json();
+    const current = await this.storage.get("file");
+    if (new URL(request.url).pathname === "/register") {
+      if (current) return Response.json({}, {status:409});
+      if (entry.expiresAt) await this.storage.setAlarm(entry.expiresAt);
+      await this.storage.put("file",entry);
+      return Response.json({});
+    }
+    if (!current || current.owner !== entry.owner || current.key !== entry.key)
+      return Response.json({code:"NOT_OWNER"},{status:403});
+    try {
+      await this.remove(current);
+      return Response.json({success:true});
+    } catch { return Response.json({code:"DELETE_FAILED"},{status:502}); }
+  }
+  async remove(entry) {
+    const {apiKey} = credentials(this.env.UPLOADTHING_TOKEN);
+    const response = await fetch("https://api.uploadthing.com/v6/deleteFiles",{
+      method:"POST",headers:{"Content-Type":"application/json","x-uploadthing-api-key":apiKey,
+        "x-uploadthing-version":"7.7.4","x-uploadthing-be-adapter":"server-sdk"},
+      body:JSON.stringify({fileKeys:[entry.key]}),signal:AbortSignal.timeout(20000)
+    });
+    if (!response.ok) throw Error("DELETE_FAILED");
+    const result = await response.json();
+    if (!result.success || ![0,1].includes(result.deletedCount)) throw Error("DELETE_FAILED");
+    await this.storage.deleteAlarm();
+    await this.storage.deleteAll();
+  }
+  async alarm() {
+    const entry = await this.storage.get("file");
+    if (!entry?.expiresAt) return;
+    if (entry.expiresAt > Date.now()) return this.storage.setAlarm(entry.expiresAt);
+    try { await this.remove(entry); }
+    catch {
+      console.error("EXPIRY_DELETE_FAILED");
+      await this.storage.setAlarm(Date.now()+900000);
+    }
+  }
+}

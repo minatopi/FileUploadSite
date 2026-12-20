@@ -1,11 +1,23 @@
-import worker from "./worker.js";
+﻿import worker, {FileOwner} from "./worker.js";
 import assert from "node:assert/strict";
 const github = "https://minatopi.github.io";
 const env = {
   UPLOADTHING_TOKEN:btoa(JSON.stringify({appId:"abcdefgh",apiKey:"sk_test",regions:["sea1"]}))};
+const objects = new Map();
+env.FILES = {
+  idFromName:key=>key,
+  get(key) {
+    if (!objects.has(key)) {
+      const storage = {get(){return this.file},put(k,v){this.file=v},setAlarm(t){this.time=t},
+        deleteAlarm(){this.time=null},deleteAll(){delete this.file}};
+      objects.set(key,new FileOwner({storage},env));
+    }
+    return {fetch:(url,init)=>objects.get(key).fetch(new Request(url,init))};
+  }
+};
 const sign = (size,origin=github,name="test.png") =>
   worker.fetch(new Request("https://worker.example/sign",{method:"POST",
-    headers:{origin},body:JSON.stringify({name,type:"image/png",size})}),env);
+    headers:{origin,"CF-Connecting-IP":"192.0.2.1"},body:JSON.stringify({name,type:"image/png",size})}),env);
 assert.equal((await sign(1,"https://other.example")).status,403);
 assert.equal((await sign(1,github,"../test.pdf")).status,400);
 assert.equal((await sign(0)).status,400);
@@ -29,3 +41,30 @@ assert.equal(url.searchParams.get("x-ut-file-size"),"8388608");
 env.ALLOWED_ORIGINS = "https://example.org/";
 assert.equal((await sign(1,"https://example.org")).status,200);
 assert.equal((await sign(1,github)).status,403);
+
+delete env.ALLOWED_ORIGINS;
+const post = (path,body,ip="192.0.2.1")=>worker.fetch(new Request("https://worker.example/"+path,{
+  method:"POST",headers:{origin:github,"CF-Connecting-IP":ip,"Content-Type":"application/json"},
+  body:JSON.stringify(body)}),env);
+const audio = async()=> (await post("sign",{name:"track.MP3",size:123,hours:1})).json();
+const track = await audio();
+assert.equal(decodeURIComponent(new URL(track.url).searchParams.get("x-ut-file-type")),"audio/mpeg");
+assert.equal(new URL(track.url).searchParams.get("x-ut-content-disposition"),"inline");
+assert.equal(objects.get(track.key).storage.time,track.expiresAt);
+let deletes=0;
+globalThis.fetch = async (url,options)=>{
+  assert.equal(url,"https://api.uploadthing.com/v6/deleteFiles");
+  assert.ok(objects.has(JSON.parse(options.body).fileKeys[0]));
+  deletes++;
+  return Response.json({success:true,deletedCount:1});
+};
+assert.equal((await post("delete",{key:track.key},"192.0.2.2")).status,403);
+assert.equal(deletes,0);
+assert.equal((await post("delete",{key:track.key})).status,200);
+assert.equal(deletes,1);
+const expired = objects.get((await audio()).key);
+expired.storage.file.expiresAt=1;
+await expired.alarm();
+assert.equal(deletes,2);
+assert.equal(expired.storage.file,undefined);
+
