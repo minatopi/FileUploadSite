@@ -29,7 +29,7 @@ output{overflow-wrap:anywhere}
 <section hidden><input readonly aria-label="ファイルURL" id="link"><button id="copy">URLをコピー</button></section>
 </main>
 <script>
-const worker = "http://localhost:8787";
+const worker = "https://fileuploadsite.s-minamio61.workers.dev";
 const $ = selector => document.querySelector(selector);
 const show = message => $("#statusText").textContent = message;
 $("form").onsubmit = async event => {
