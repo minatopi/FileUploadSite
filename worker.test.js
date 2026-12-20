@@ -16,3 +16,15 @@ const url = new URL((await res.json()).url);
 assert.equal(url.hostname,"sea1.ingest.uploadthing.com");
 assert.ok(url.searchParams.has("signature"));
 assert.equal(url.searchParams.get("x-ut-file-size"),"8388608");
+
+const original = env.ALLOWED_ORIGINS;
+delete env.ALLOWED_ORIGINS;
+delete env.USER_TOKENS;
+env.SECRET_KEY = "example-key";
+const github = "https://minatopi.github.io";
+assert.equal((await sign(1,env.SECRET_KEY,github)).status,200);
+assert.equal((await sign(1,token,github)).status,401);
+assert.equal((await sign(1,env.SECRET_KEY,original)).status,403);
+env.ALLOWED_ORIGINS = original + "/";
+assert.equal((await sign(1,env.SECRET_KEY,original)).status,200);
+assert.equal((await sign(1,env.SECRET_KEY,github)).status,403);

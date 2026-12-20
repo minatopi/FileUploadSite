@@ -1,4 +1,4 @@
-﻿import { generateKey, generateSignedURL } from "@uploadthing/shared";
+import { generateKey, generateSignedURL } from "@uploadthing/shared";
 import { runPromise } from "effect/Effect";
 import { make } from "effect/Redacted";
 
@@ -7,7 +7,7 @@ const types = { jpg:"image/jpeg", jpeg:"image/jpeg", png:"image/png", webp:"imag
 export default {
   async fetch(req, env) {
     const origin = req.headers.get("Origin");
-    if (!origin || origin === "null" || !env.ALLOWED_ORIGINS.split(",").map(s=>s.trim()).includes(origin))
+    if (!origin || origin === "null" || !(env.ALLOWED_ORIGINS ?? "https://minatopi.github.io/").split(",").map(s=>s.trim().replace(/\/+$/, "")).includes(origin))
       return new Response(null,{status:403});
     const headers = {
       "Access-Control-Allow-Origin":origin, "Vary":"Origin",
@@ -19,8 +19,12 @@ export default {
     if (req.method === "OPTIONS") return new Response(null,{status:204,headers});
     if (req.method !== "POST") return reply(405);
     try {
-      const token = req.headers.get("Authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
-      if (!token || !Object.values(JSON.parse(env.USER_TOKENS)).includes(token)) return reply(401);
+      const token = req.headers.get("Authorization")?.match(/^Bearer ([!-~]{1,512})$/)?.[1];
+      if (!token) return reply(401);
+      const valid = env.SECRET_KEY
+        ? token === env.SECRET_KEY
+        : Object.values(JSON.parse(env.USER_TOKENS || "{}")).includes(token);
+      if (!valid) return reply(401);
       if (Number(req.headers.get("Content-Length")) > 4096) return reply(413);
       const {name,size,type} = await req.json().catch(()=>null) ?? {};
       const ext = typeof name === "string" && name.match(/\.([a-z]+)$/i)?.[1]?.toLowerCase();

@@ -23,7 +23,7 @@ output{overflow-wrap:anywhere}
 <form>
 <label>ファイルを選択<input type="file" id="file" accept=".jpg,.jpeg,.png,.webp,.pdf" required></label>
 <p>JPEG・PNG・WebP・PDF ／ 最大 8 MiB<br>公開設定の場合、リンクを知る人は誰でも閲覧できます。</p>
-<label>アクセストークン<input id="token" type="password" required autocomplete="off"></label>
+<label>Secret Key<input id="token" type="password" required autocomplete="off"></label>
 <button id="send">アップロード ↑</button>
 </form>
 <output id="statusText" aria-live="polite"></output>
@@ -45,7 +45,7 @@ $("form").onsubmit = async event => {
       headers:{"Content-Type":"application/json",Authorization:"Bearer "+$("#token").value.trim()},
       body:JSON.stringify({name:file.name,size:file.size,type:file.type})
     });
-    if(res.status===401) return show("アクセストークンを確認してください。");
+    if(res.status===401) return show("Secret Keyを確認してください。");
     if(res.status===400) return show("形式と容量を確認してください。空ファイルは送信できません。");
     if(!res.ok) return show("許可を取得できませんでした。Workerの設定を確認してください。");
     const {url} = await res.json();
@@ -70,3 +70,4 @@ $("#copy").onclick = async () => {
 };
 </script>
 </html>
+
