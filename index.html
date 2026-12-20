@@ -1,0 +1,72 @@
+﻿<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ファイルを共有</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eff4f7;color:#152f41;font:16px/1.6 system-ui;display:grid;min-height:100svh;place-items:center;padding:18px}
+main{width:min(100%,480px);background:white;padding:clamp(22px,6vw,42px);border-radius:24px;box-shadow:0 16px 50px #12345612;min-width:0}
+small{letter-spacing:.16em;font-weight:800;color:#087969}
+h1{font-size:26px;margin:6px 0 24px}
+input,button{display:block;width:100%;font:inherit;border:1px solid #bfd1d8;border-radius:10px;padding:12px;margin:6px 0 18px}
+input[type=file]{background:#f3faf9;border:2px dashed #91c6be;padding:24px 12px;margin-bottom:4px}
+button,::file-selector-button{background:#086f63;color:white;border:none;cursor:pointer;font-weight:bold}
+::file-selector-button{padding:9px;border-radius:6px;margin-right:10px}
+button:disabled{opacity:.55}
+p{font-size:14px;color:#526b79;margin:0 0 18px}
+output{overflow-wrap:anywhere}
+</style>
+<main>
+<small>FILE SHARE</small>
+<h1>ファイルを共有</h1>
+<form>
+<label>ファイルを選択<input type="file" id="file" accept=".jpg,.jpeg,.png,.webp,.pdf" required></label>
+<p>JPEG・PNG・WebP・PDF ／ 最大 8 MiB<br>公開設定の場合、リンクを知る人は誰でも閲覧できます。</p>
+<label>アクセストークン<input id="token" type="password" required autocomplete="off"></label>
+<button id="send">アップロード ↑</button>
+</form>
+<output id="statusText" aria-live="polite"></output>
+<section hidden><input readonly aria-label="ファイルURL" id="link"><button id="copy">URLをコピー</button></section>
+</main>
+<script>
+const worker = "http://localhost:8787";
+const $ = selector => document.querySelector(selector);
+const show = message => $("#statusText").textContent = message;
+$("form").onsubmit = async event => {
+  event.preventDefault();
+  $("section").hidden = true;
+  const file = $("#file").files[0];
+  $("#send").disabled = true;
+  try {
+    show("アップロード許可を確認中…");
+    const res = await fetch(new URL("/sign",worker),{
+      method:"POST",redirect:"error",
+      headers:{"Content-Type":"application/json",Authorization:"Bearer "+$("#token").value.trim()},
+      body:JSON.stringify({name:file.name,size:file.size,type:file.type})
+    });
+    if(res.status===401) return show("アクセストークンを確認してください。");
+    if(res.status===400) return show("形式と容量を確認してください。空ファイルは送信できません。");
+    if(!res.ok) return show("許可を取得できませんでした。Workerの設定を確認してください。");
+    const {url} = await res.json();
+    const body = new FormData();
+    body.append("file",file);
+    show("UploadThing に送信中…");
+    const uploaded = await fetch(url,{method:"PUT",body});
+    if(!uploaded.ok) return show("送信に失敗しました。再度お試しください。");
+    const result = await uploaded.json();
+    const href = result.ufsUrl || result.url;
+    if(!href?.startsWith("https://")) return show("送信後のURLを取得できませんでした。");
+    $("#link").value = href;
+    $("section").hidden = false;
+    show("アップロードしました");
+  } catch { show("通信に失敗しました。接続先と許可されたサイトを確認してください。"); }
+  finally { $("#send").disabled = false; }
+};
+$("#copy").onclick = async () => {
+  $("#link").select();
+  try { await navigator.clipboard.writeText($("#link").value); show("コピーしました"); }
+  catch { show("選択されたURLを手動でコピーしてください。"); }
+};
+</script>
+</html>
