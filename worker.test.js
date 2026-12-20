@@ -68,3 +68,27 @@ await expired.alarm();
 assert.equal(deletes,2);
 assert.equal(expired.storage.file,undefined);
 
+
+const mp3 = await audio();
+const play = (method,headers)=>worker.fetch(new Request("https://worker.example"+mp3.audioPath,{method,headers}),env);
+globalThis.fetch = async (url,init)=>{
+  assert.equal(url,"https://abcdefgh.ufs.sh/f/"+mp3.key);
+  const partial = init.headers.get("Range")==="bytes=0-1";
+  return new Response(init.method==="HEAD"?null:partial?"ID":"ID3",{
+    status:partial?206:200,headers:{"Content-Type":"application/octet-stream",
+      "Content-Disposition":"attachment",...(partial?{"Content-Range":"bytes 0-1/3"}:{})}
+  });
+};
+for(const method of ["GET","HEAD"]) {
+  const r=await play(method);
+  assert.equal(r.status,200);
+  assert.equal(r.headers.get("Content-Type"),"audio/mpeg");
+  assert.equal(r.headers.get("Content-Disposition"),"inline");
+  assert.equal(await r.text(),method==="HEAD"?"":"ID3");
+}
+const part=await play("GET",{Range:"bytes=0-1"});
+assert.equal(part.status,206);
+assert.equal(part.headers.get("Content-Range"),"bytes 0-1/3");
+assert.equal(await part.text(),"ID");
+objects.get(mp3.key).storage.file.expiresAt=1;
+assert.equal((await play("GET")).status,404);

@@ -14,6 +14,8 @@ function credentials(raw) {
 
 export default {
   async fetch(req, env) {
+    const audio = new URL(req.url).pathname.match(/^\/audio\/([a-zA-Z0-9_-]{10,256})$/);
+    if (audio) return serveAudio(req,env,audio[1]);
     const origin = req.headers.get("Origin");
     if (!origin || origin === "null" || !(env.ALLOWED_ORIGINS ?? "https://minatopi.github.io/").split(",").map(s=>s.trim().replace(/\/+$/, "")).includes(origin))
       return new Response(null,{status:403});
@@ -66,19 +68,20 @@ export default {
           }
         }));
       const expiresAt = hours ? Date.now() + hours * 3600000 : null;
-      const saved = await manage(env,key,ip,"register",expiresAt);
+      const saved = await manage(env,key,ip,"register",expiresAt,type);
       if (!saved.ok) return fail("STORAGE_UNAVAILABLE");
-      return reply(200,{url,key,expiresAt});
+      const audioPath = type === "audio/mpeg" ? "/audio/"+key : null;
+      return reply(200,{url,key,expiresAt,audioPath});
     } catch { return fail("SIGN_FAILED"); }
   }
 };
 
-async function manage(env,key,ip,action,expiresAt) {
+async function manage(env,key,ip,action,expiresAt,type) {
   const id = env.FILES.idFromName(key);
   const bytes = new TextEncoder().encode(JSON.stringify([key,ip]));
   const owner = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))));
   return env.FILES.get(id).fetch("https://internal/"+action,{
-    method:"POST",body:JSON.stringify({key,owner,expiresAt})
+    method:"POST",body:JSON.stringify({key,owner,expiresAt,type})
   });
 }
 
@@ -90,6 +93,11 @@ export class FileOwner {
   async fetch(request) {
     const entry = await request.json();
     const current = await this.storage.get("file");
+    if (new URL(request.url).pathname === "/audio") {
+      const valid = current?.type === "audio/mpeg" && current.key === entry.key &&
+        (!current.expiresAt || current.expiresAt > Date.now());
+      return new Response(null,{status:valid ? 204 : 404});
+    }
     if (new URL(request.url).pathname === "/register") {
       if (current) return Response.json({}, {status:409});
       if (entry.expiresAt) await this.storage.setAlarm(entry.expiresAt);
@@ -126,4 +134,40 @@ export class FileOwner {
       await this.storage.setAlarm(Date.now()+900000);
     }
   }
+}
+
+async function serveAudio(req,env,key) {
+  if (!["GET","HEAD"].includes(req.method))
+    return new Response(null,{status:405,headers:{Allow:"GET, HEAD"}});
+  try {
+    const file = env.FILES.get(env.FILES.idFromName(key));
+    const check = await file.fetch("https://internal/audio",{
+      method:"POST",body:JSON.stringify({key})
+    });
+    if (!check.ok) return new Response(null,{status:404});
+    const {appId} = credentials(env.UPLOADTHING_TOKEN);
+    const headers = new Headers({"Accept-Encoding":"identity"});
+    for (const name of ["Range","If-Range"]) {
+      if (req.headers.has(name)) headers.set(name,req.headers.get(name));
+    }
+    const source = await fetch("https://"+appId+".ufs.sh/f/"+key,{
+      method:req.method,headers,redirect:"error"
+    });
+    const out = new Headers({
+      "Cache-Control":"private, no-store","Access-Control-Allow-Origin":"*",
+      "Access-Control-Expose-Headers":"Content-Disposition, Content-Range, Accept-Ranges",
+      "X-Content-Type-Options":"nosniff"
+    });
+    if (source.status===416) {
+      if (source.headers.has("Content-Range")) out.set("Content-Range",source.headers.get("Content-Range"));
+      return new Response(null,{status:416,headers:out});
+    }
+    if (![200,206].includes(source.status)) return new Response(null,{status:source.ok ? 502 : source.status});
+    for (const name of ["Content-Length","Content-Range","Accept-Ranges","ETag","Last-Modified"]) {
+      if (source.headers.has(name)) out.set(name,source.headers.get(name));
+    }
+    out.set("Content-Type","audio/mpeg");
+    out.set("Content-Disposition","inline");
+    return new Response(req.method==="HEAD" ? null : source.body,{status:source.status,headers:out});
+  } catch { return new Response(null,{status:502}); }
 }

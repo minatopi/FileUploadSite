@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="ja">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -60,8 +60,9 @@ async function removeFile(key) {
 $("#remove").onclick = async () => {
   try {
     const url = new URL($("#target").value.trim());
-    const key = url.pathname.match(/^\/f\/([\w-]+)\/?$/)?.[1];
-    if (!key || !/(^|\.)(ufs\.sh|utfs\.io)$/.test(url.hostname)) throw Error("共有URLを確認してください。");
+    const audio = url.origin === new URL(worker).origin && url.pathname.match(/^\/audio\/([\w-]+)$/);
+    const key = audio?.[1] || url.pathname.match(/^\/f\/([\w-]+)\/?$/)?.[1];
+    if (!key || !audio && !/(^|\.)(ufs\.sh|utfs\.io)$/.test(url.hostname)) throw Error("共有URLを確認してください。");
     if (await removeFile(key)) $("#notice").textContent = "削除しました。";
   } catch (e) { $("#notice").textContent = e.message; }
 };
@@ -80,7 +81,7 @@ async function upload(file,row,hours,onDelete) {
   const sent = await fetch(data.url,{method:"PUT",body,signal:AbortSignal.timeout(3600000)});
   if (!sent.ok) throw Error("UploadThing HTTP " + sent.status);
   const result = await sent.json();
-  const href = result.ufsUrl || result.url;
+  const href = data.audioPath ? new URL(data.audioPath,worker).href : result.ufsUrl || result.url;
   if (!href?.startsWith("https://")) throw Error("送信後のURLを取得できませんでした");
   const link = document.createElement("a");
   link.href = href;

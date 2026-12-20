@@ -34,3 +34,7 @@ wrangler.toml の FILES バインディングと v1 マイグレーションを�
 送信結果の削除ボタン、または共有URLの入力で UploadThing のファイル本体を削除できます。更新前のファイルは対象外です。同じ公開IPの利用者はURLを知っていれば削除できます。IPが変わると手動削除できません。
 
 期限はファイルごとの署名発行から1時間、1日、7日、30日、または期限なし（既定）です。Durable Object のアラームで削除し、APIエラー時は15分後に再試行します。削除処理の遅延やキャッシュにより、期限ちょうどのアクセス停止は保証されません。
+
+## MP3の共有URL
+
+更新後に発行する MP3 の共有URLは Worker の /audio/{key} です。公開読み取り可能な UploadThing の標準ホストから音声をストリーミングし、成功時に Content-Type: audio/mpeg と Content-Disposition: inline を返します。GET、HEAD、単一範囲の Range に対応します。期限切れ・削除済みは404になります。元のUploadThing直リンクのヘッダーは変わりません。音声の再生ごとに Worker と Durable Object が呼び出されます。
